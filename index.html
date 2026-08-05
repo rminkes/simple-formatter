@@ -1046,7 +1046,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-faint); }
       <span class="name">Simple Formatter</span>
       <span class="sub">Orlando College of Osteopathic Medicine</span>
       <span class="build" id="buildStamp"
-        title="App build date (local time). If this looks older than expected, your browser is showing a cached copy — hard-refresh (Cmd+Shift+R) or add ?v=2 to the URL.">Build 2026-08-04 17:04 EDT</span>
+        title="App build date (local time). If this looks older than expected, your browser is showing a cached copy — hard-refresh (Cmd+Shift+R) or add ?v=2 to the URL.">Build 2026-08-05 08:38 EDT</span>
     </div>
     <div class="spacer"></div>
     <button class="btn ghost small" id="resetAllBtn" title="Clear everything — questions, session list, faculty details and saved settings — and start fresh">Clear all</button>
@@ -1150,7 +1150,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-faint); }
           <h2>Add questions</h2>
         </div>
         <div class="card-body">
-          <textarea class="paste" id="paste" placeholder="Paste one or more questions here — any reasonable style. Headings like 'Explanation:' or 'Correct Answer: A', asterisks (*A.), tildes (~), and a)/A)/1. labels are all understood."></textarea>
+          <textarea class="paste" id="paste" placeholder="Paste one or more questions here — any reasonable style. A correct answer marked in BOLD is detected automatically (paste from Word, a web page, or Google Docs). 'Correct Answer: A', asterisks (*A.), tildes (~), 'Bottom Line', and a)/A)/1. labels are all understood too."></textarea>
           <div class="io-row">
             <button class="btn primary" id="parseBtn">Format questions</button>
             <button class="btn ghost small" id="sampleBtn">Load sample</button>
@@ -24786,10 +24786,32 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     });
   }
 
-  // Convert mammoth HTML to text, prefixing a "*" onto any answer choice whose
-  // body is (mostly) bold — a very common way faculty mark the correct answer
-  // instead of using an asterisk. Multiple bold choices are left for the parser
-  // to flag rather than guessing.
+  // Collect the text of a block that sits under bold formatting, tracking bold
+  // down the tree. Catches <b>/<strong> AND inline font-weight (bold/bolder/600-900)
+  // — Word and mammoth use <b>/<strong>, Google Docs uses font-weight spans. No
+  // double-counting: each text node is added once, only if a bold ancestor covers
+  // it. (A CSS-class-only bold, with no inline weight, can't be seen here.)
+  function boldTextOf(block) {
+    let out = "";
+    const isBoldFW = (fw) => {
+      fw = String(fw || "").toLowerCase();
+      return fw === "bold" || fw === "bolder" || /^(?:[6-9]00)$/.test(fw);
+    };
+    const walk = (node, bold) => {
+      if (node.nodeType === 3) { if (bold) out += node.nodeValue; return; }
+      if (node.nodeType !== 1) return;
+      const tag = (node.tagName || "").toLowerCase();
+      const nowBold = bold || tag === "b" || tag === "strong" || isBoldFW(node.style && node.style.fontWeight);
+      node.childNodes.forEach((c) => walk(c, nowBold));
+    };
+    walk(block, false);
+    return out;
+  }
+
+  // Convert HTML (from mammoth OR a rich clipboard paste) to text, prefixing a "*"
+  // onto any answer choice whose body is (mostly) bold — a very common way faculty
+  // mark the correct answer instead of using an asterisk. Multiple bold choices are
+  // left for the parser to flag rather than guessing.
   function htmlToMarkedText(html) {
     let docHtml;
     try {
@@ -24804,9 +24826,7 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       const m = text.match(/^(\*\s*)?([A-Ea-e])\s*[.)]\s*(.*)$/);
       if (m && !m[1]) {
         const body = (m[3] || "").trim();
-        let boldText = "";
-        p.querySelectorAll("strong, b").forEach((b) => (boldText += b.textContent));
-        const boldBody = boldText
+        const boldBody = boldTextOf(p)
           .replace(/\u00a0/g, " ")
           .replace(/^(\*\s*)?[A-Ea-e]\s*[.)]\s*/, "")
           .trim();
@@ -24818,6 +24838,33 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       lines.push(text);
     });
     return lines.join("\n\n");
+  }
+
+  // Rich paste. A <textarea> only keeps plain text, so a bold correct answer is
+  // lost on copy-paste and the question comes in with no key. But the clipboard
+  // ALSO carries text/html (from Word, web pages, Google Docs). When it does, run
+  // that HTML through the same bold-detector as the .docx path so a bold answer
+  // becomes "*A." and the correct answer is recognized. Falls through to the
+  // normal plain paste when there's no HTML, no bold was gained, or the HTML
+  // extraction would drop too much content.
+  function onRichPaste(e) {
+    const cd = e.clipboardData || window.clipboardData;
+    if (!cd || !cd.getData) return;
+    let html = "";
+    try { html = cd.getData("text/html") || ""; } catch (_) {}
+    if (!html.trim()) return; // plain source — let the browser paste normally
+    const marked = htmlToMarkedText(html) || "";
+    if (!/^\*/m.test(marked)) return; // no bold answer detected — nothing to gain
+    const plain = cd.getData("text/plain") || "";
+    const dense = (s) => s.replace(/\s+/g, "").length;
+    if (plain && dense(marked) < 0.5 * dense(plain)) return; // extraction lost too much
+    e.preventDefault();
+    const ta = e.target;
+    const s = ta.selectionStart, en = ta.selectionEnd;
+    ta.value = ta.value.slice(0, s) + marked + ta.value.slice(en);
+    ta.selectionStart = ta.selectionEnd = s + marked.length;
+    toast("Bold correct answer detected from the paste");
+    ta.dispatchEvent(new Event("input", { bubbles: true }));
   }
 
   // An OMM question-bank file looks like a formatting failure to this parser:
@@ -25282,6 +25329,10 @@ lowers serum calcium by inhibiting osteoclast activity.`;
       if (state.questions.length) render();
       else updateReadouts();
     });
+
+    // Capture bold from a rich clipboard paste (Word/web/Google Docs) so a bold
+    // correct answer survives copy-paste, not just .docx upload.
+    on("paste", "paste", onRichPaste);
 
     on("parseBtn", "click", () => {
       const t = $("paste").value.trim();
