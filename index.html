@@ -972,6 +972,24 @@ input::placeholder, textarea::placeholder { color: var(--ink-faint); }
 }
 #fFacultyOther { margin-top: 8px; }
 
+/* Per-question / per-SDL author control on each card. */
+.auth-field {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--ink-soft);
+  margin-left: 10px;
+}
+.auth-select { max-width: 190px; }
+.auth-apply {
+  width: auto;
+  padding: 2px 8px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
 /* The editable whole-output panel: faculty can make minor edits to the exact
    ExamSoft text before downloading. When edited, the download serializes from
    THIS text (not the model), and the format guardrails run as advisory checks. */
@@ -1046,7 +1064,7 @@ input::placeholder, textarea::placeholder { color: var(--ink-faint); }
       <span class="name">Simple Formatter</span>
       <span class="sub">Orlando College of Osteopathic Medicine</span>
       <span class="build" id="buildStamp"
-        title="App build date (local time). If this looks older than expected, your browser is showing a cached copy — hard-refresh (Cmd+Shift+R) or add ?v=2 to the URL.">Build 2026-08-05 08:38 EDT</span>
+        title="App build date (local time). If this looks older than expected, your browser is showing a cached copy — hard-refresh (Cmd+Shift+R) or add ?v=2 to the URL.">Build 2026-08-06 09:38 EDT</span>
     </div>
     <div class="spacer"></div>
     <button class="btn ghost small" id="resetAllBtn" title="Clear everything — questions, session list, faculty details and saved settings — and start fresh">Clear all</button>
@@ -1128,6 +1146,11 @@ input::placeholder, textarea::placeholder { color: var(--ink-faint); }
             <div class="field-note">Used to build the second half of the category path. The <b>number is taken from each question's own label</b>, so <b>FOUN 06</b> becomes <b>Foundations 06</b> automatically — one document covering several SDLs maps each one correctly. The label itself stays in the Title as written.</div>
           </div>
           <div class="field">
+            <label class="lab" for="fTitlePrefix">Title prefix <span class="hint">— optional short name in the Title</span></label>
+            <input type="text" id="fTitlePrefix" placeholder="e.g. Psych" autocomplete="off" />
+            <div class="field-note">Overrides the subject shown in the <b>Title</b> only (the category keeps its own name). A label <b>Psychiatry 05-05a</b> becomes Title <b>Psych 05 - 05a …</b> while still filing under <b>Psychiatry SDL/Psychiatry 05</b>. Leave blank to keep the label as written. Edit any time — it re-applies to every question.</div>
+          </div>
+          <div class="field">
             <label class="lab" for="fStart">Start numbering at <span class="hint">#</span></label>
             <input type="number" id="fStart" value="1" min="1" />
           </div>
@@ -1156,6 +1179,10 @@ input::placeholder, textarea::placeholder { color: var(--ink-faint); }
             <button class="btn ghost small" id="sampleBtn">Load sample</button>
             <button class="btn ghost small" id="clearBtn">Clear</button>
           </div>
+          <label class="toggle" id="optCleanupWrap">
+            <input type="checkbox" id="optCleanup" />
+            <span>Detailed-author cleanup <span class="hint">— drop "Question N" markers &amp; the master-list preamble, move "Source Reference" to the end</span></span>
+          </label>
           <div class="dropzone" id="dropzone">
             <div class="dz-title">Drop a file, or click to browse</div>
             <div class="dz-sub">.docx · .csv · .xlsx · .xls · .txt · .rtf — stays on your device</div>
@@ -22753,8 +22780,17 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     // CATEGORY: faculty write "FOUN 05" on the question, while ExamSoft's
     // category tree expects "Foundations 05". A per-question value (lifted from
     // the question's own label) wins over the form's value.
-    const session =
+    let session =
       clean(q.titleSession) || clean(faculty.titleSession) || clean(faculty.session);
+    // Optional short Title prefix (e.g. "Psych") that overrides the label's subject
+    // in the TITLE only — the category keeps its own session name (catSession). So
+    // a "Psychiatry 05" label can read "Psych 05" in the title while filing under
+    // "Psychiatry SDL/Psychiatry 05". Default off (unset) → label used unchanged
+    // (the FOUN guarantee). Only the trailing SDL number is carried over.
+    if (clean(faculty.titlePrefix) && q.titleSession) {
+      const num = (String(q.titleSession).match(/(\d{1,3}[a-z]?)\s*$/) || [])[1] || "";
+      session = (clean(faculty.titlePrefix) + (num ? " " + num : "")).trim();
+    }
     // Category always uses the ExamSoft-facing session name. A per-question
     // value matters when one document covers several SDLs at once. For a
     // labelled question we never fall back to the document's own abbreviation
@@ -22783,11 +22819,23 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     // `includeFaculty: false` drops the faculty path entirely, for course banks
     // (e.g. OMM) that don't attribute questions to an individual. Defaults to
     // true so existing behaviour is unchanged.
-    let category = sdlCat + "/" + catSession;
-    if (faculty.includeFaculty !== false) category += ", OCOM Faculty/" + name;
-
-    const first =
-      "Title: " + titlePart + " Category: " + category + " " + number + ". " + tidyPunct(q.stem);
+    // `includeCategory: false` emits NO subject category — the first line becomes
+    // "Title: … <n>. <stem>", carrying only the Title (and, when a faculty name is
+    // present, the faculty path). This is for banks like QBank where each item's
+    // tag is kept as the Title + exported as sidecar metadata rather than filed to
+    // an ExamSoft category that may not exist yet (CLAUDE.md: never invent a
+    // category). Opt-in and defaulted ON, so OMM/FOUN/Simple stay byte-identical.
+    let first;
+    if (faculty.includeCategory === false) {
+      let seg = "";
+      if (faculty.includeFaculty !== false && name) seg = " Category: OCOM Faculty/" + name;
+      first = "Title: " + titlePart + seg + " " + number + ". " + tidyPunct(q.stem);
+    } else {
+      let category = sdlCat + "/" + catSession;
+      if (faculty.includeFaculty !== false) category += ", OCOM Faculty/" + name;
+      first =
+        "Title: " + titlePart + " Category: " + category + " " + number + ". " + tidyPunct(q.stem);
+    }
 
     const paras = [first];
     q.answers.forEach((a, i) => {
@@ -23081,6 +23129,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       session: $("fSession").value,
       sessionTitle: $("fSessionTitle").value,
       sdlCategory: $("fSdlCategory").value,
+      // Short Title prefix (e.g. "Psych") — overrides the label's subject in the
+      // TITLE only; the category keeps its own session name. Blank = no change.
+      titlePrefix: ($("fTitlePrefix") && $("fTitlePrefix").value) || "",
       name: facultyName(),
       start: $("fStart").value,
       reference: docRef || wsRef,
@@ -23763,6 +23814,9 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   // back to the global field. Lets one multi-SDL document file each SDL under its
   // own author without the faculty re-typing per question.
   function facultyNameFor(q) {
+    // Author precedence: a per-question override wins, then the SDL's matched
+    // worksheet author, else "" (the caller falls back to the global faculty).
+    if (q && q._author) return q._author;
     if (q && q._fromHeader && q.titleSession) {
       const ws = worksheetSessionFor(q.titleSession);
       if (ws && ws.facultyName) return ws.facultyName;
@@ -23904,6 +23958,54 @@ https://github.com/nodeca/pako/blob/main/LICENSE
       labWrap.appendChild(labIn);
       head.appendChild(labWrap);
     }
+
+    // Per-question / per-SDL author. "(default)" inherits the global (or, with a
+    // worksheet, the SDL's matched) faculty; choosing a name overrides just this
+    // question, and "→ SDL" applies the choice to every question in the same SDL.
+    const authWrap = document.createElement("label");
+    authWrap.className = "auth-field";
+    authWrap.appendChild(document.createTextNode("By"));
+    const authSel = document.createElement("select");
+    authSel.className = "obj-select auth-select";
+    const sdlDefault = (function () {
+      if (q._fromHeader && q.titleSession) {
+        const ws = worksheetSessionFor(q.titleSession);
+        if (ws && ws.facultyName) return ws.facultyName;
+      }
+      return "";
+    })();
+    const defOpt = document.createElement("option");
+    defOpt.value = "";
+    defOpt.textContent = "(default: " + (sdlDefault || facultyName() || "none") + ")";
+    authSel.appendChild(defOpt);
+    FACULTY_NAMES.forEach((n) => {
+      const o = document.createElement("option");
+      o.value = n;
+      o.textContent = n;
+      authSel.appendChild(o);
+    });
+    authSel.value = q._author || "";
+    authSel.addEventListener("change", () => {
+      q._author = authSel.value || undefined;
+      markDirty();
+      render();
+    });
+    authWrap.appendChild(authSel);
+    const applyBtn = document.createElement("button");
+    applyBtn.type = "button";
+    applyBtn.className = "iconbtn auth-apply";
+    applyBtn.textContent = "→ SDL";
+    applyBtn.title = "Set this author for every question in the same SDL";
+    applyBtn.addEventListener("click", () => {
+      const key = sdlKey(q);
+      const val = authSel.value || undefined;
+      state.questions.forEach((qq) => { if (sdlKey(qq) === key) qq._author = val; });
+      markDirty();
+      render();
+      toast("Author applied to all of " + (q.titleSession || "this SDL"));
+    });
+    authWrap.appendChild(applyBtn);
+    head.appendChild(authWrap);
 
     const spacer = document.createElement("span");
     spacer.className = "spacer";
@@ -24357,7 +24459,57 @@ https://github.com/nodeca/pako/blob/main/LICENSE
   }
 
   // ============================================================ PARSE / INPUT
+  // "Detailed-author cleanup" (opt-in checkbox, off by default). Some faculty
+  // wrap each question with a bare "Question N" marker, a master-list/preamble
+  // block up top, and a "Source Reference:" line buried mid-rationale. This tidies
+  // those for import WITHOUT touching normal pastes (the checkbox stays off).
+  function cleanupOn() {
+    const el = $("optCleanup");
+    return !!(el && el.checked);
+  }
+  // A faculty question label like "Psychiatry 05-05a Neurobiology…": a subject,
+  // an SDL number, a dash, and an objective number. Used to find where the real
+  // questions begin (so the title/master-list preamble can be dropped).
+  const LABEL_RE = /^\s*[A-Za-z][A-Za-z .&'\/-]*?\s+\d{1,3}\s*-\s*\d{1,3}[a-z]?\b/;
+  // A bare "Question N" marker line (optionally with a parenthetical/emphasis note),
+  // NOT a stem that merely starts "Question 5: …".
+  const QMARKER_RE = /^\s*Question\s+\d+\s*(?:\([^)]*\)|\*\*[^*]*\*\*|—.*|-\s.*)?\s*$/i;
+  // A "master list by SDL" entry — a label that ENDS in "- Question NN"
+  // ("Psychiatry 4-02a - Question 16"). It looks like a real label but is just an
+  // index row, so it must be removed before we hunt for the first real label.
+  const MASTERLIST_RE = /[-–]\s*Question\s+\d+\s*$/i;
+
+  function preCleanup(text) {
+    let lines = String(text == null ? "" : text).split(/\r?\n/);
+    // 1) Strip index rows first: bare "Question N" markers (which sit between
+    //    questions and leak into the previous explanation) and "…- Question NN"
+    //    master-list rows (which masquerade as labels).
+    lines = lines.filter((l) => !QMARKER_RE.test(l) && !MASTERLIST_RE.test(l));
+    // 2) Now drop everything before the FIRST real question label. The title block
+    //    and the "Question N. Subject NN-MM" master list (none of which match
+    //    LABEL_RE) would otherwise glue onto Q1's stem.
+    const first = lines.findIndex((l) => LABEL_RE.test(l));
+    if (first > 0) lines = lines.slice(first);
+    return lines.join("\n");
+  }
+
+  // Pull a "Source Reference: …" segment out of the middle of an explanation and
+  // re-append it at the very end, so the citation reads last (as faculty expect).
+  // Bounded by the next known rationale section or end-of-text.
+  function moveSourceRefToEnd(expl) {
+    const s = String(expl == null ? "" : expl);
+    const re = /\s*Source\s+Reference\s*:\s*(.+?)(?=\s+(?:Relevant\s+SDL|Distractor\s+Rationale|COMLEX\s+Pearl|Bottom\s+Line)\b|$)/i;
+    const m = s.match(re);
+    if (!m) return s;
+    let ref = m[1].trim().replace(/\s+/g, " ");
+    let rest = (s.slice(0, m.index) + s.slice(m.index + m[0].length)).replace(/\s+/g, " ").trim();
+    if (rest && !/[.!?]$/.test(rest)) rest += ".";
+    if (ref && !/[.!?]$/.test(ref)) ref += ".";
+    return (rest + " Source Reference: " + ref).replace(/\s+/g, " ").trim();
+  }
+
   function doParse(text, replace) {
+    if (cleanupOn()) text = preCleanup(text);
     // If the pasted/uploaded content carries the embedded
     // "Title: ... Category: ... OCOM Faculty/<name>" header, use it to fill any
     // session/faculty fields the user hasn't set yet.
@@ -24395,6 +24547,8 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     });
     const parsed = doc.questions;
     parsed.inferredCount = doc.questions.inferredCount;
+    // Move each question's "Source Reference:" to the end of its explanation.
+    if (cleanupOn()) parsed.forEach((q) => { q.explanation = moveSourceRefToEnd(q.explanation); });
 
     if (doc.sessionsInDoc.length) {
       applyDocImport(doc);
@@ -24822,6 +24976,12 @@ https://github.com/nodeca/pako/blob/main/LICENSE
     const blocks = docHtml.body.querySelectorAll("p, li");
     const lines = [];
     blocks.forEach((p) => {
+      // Emit LEAF blocks only. A nested list (`<li><ul><li>\u2026`) matches both the
+      // outer wrapper <li> \u2014 whose textContent is ALL the inner items \u2014 and each
+      // inner <li>, so a container block would duplicate its children's text.
+      // (Faculty rationales written as nested bullets hit this; source read once,
+      // exported twice.) Skip any block that contains another p/li.
+      if (p.querySelector("p, li")) return;
       const text = (p.textContent || "").replace(/\u00a0/g, " ").trim();
       const m = text.match(/^(\*\s*)?([A-Ea-e])\s*[.)]\s*(.*)$/);
       if (m && !m[1]) {
@@ -25302,7 +25462,7 @@ lowers serum calcium by inhibiting osteoclast activity.`;
       if (state.questions.length) render();
       else updateReadouts();
     });
-    ["fSessionTitle", "fSdlCategory", "fStart"].forEach((id) =>
+    ["fSessionTitle", "fSdlCategory", "fStart", "fTitlePrefix"].forEach((id) =>
       on(id, "input", () => {
         if (id === "fSdlCategory") normalizeSdlCategoryField();
         if (docImport) refreshDocQuestions();
@@ -25341,6 +25501,11 @@ lowers serum calcium by inhibiting osteoclast activity.`;
         return;
       }
       doParse(t, true);
+    });
+    // Toggling cleanup re-parses the paste box in place (files must be re-dropped).
+    on("optCleanup", "change", () => {
+      const t = $("paste").value.trim();
+      if (t) doParse(t, true);
     });
     on("sampleBtn", "click", loadSample);
     on("clearBtn", "click", () => {
